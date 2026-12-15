@@ -1,0 +1,19 @@
+[project]
+name = "simple-honyaku"
+version = "0.1.0"
+description = "Translate English PDFs into side-by-side Japanese HTML"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "docling-slim[convert-core,format-pdf,models-local]>=2.151,<3",
+    "pypdfium2>=4.30,<6",
+]
+
+[project.scripts]
+simple-honyaku = "simple_honyaku:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
