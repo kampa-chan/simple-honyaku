@@ -4,11 +4,12 @@
 
 ## 準備
 
-uvとClaude Codeをインストールし、Claude Codeに自分のClaudeアカウントでログインします。
+uvをインストールし、使うサービスのCLIに自分のアカウントでログインします。既定はClaude Codeで、OpenAI（ChatGPT）のサブスクリプションを使う場合はCodex CLIにChatGPTアカウントでログインします。
 
 ```sh
 uv sync --locked
-claude auth login
+claude auth login   # Claudeを使う場合
+codex login         # OpenAI（ChatGPT）を使う場合
 ```
 
 ## 使い方
@@ -16,6 +17,8 @@ claude auth login
 ```sh
 uv run --locked simple-honyaku paper.pdf
 uv run --locked simple-honyaku paper.pdf -o translation.html --model sonnet
+uv run --locked simple-honyaku paper.pdf --provider openai
+uv run --locked simple-honyaku paper.pdf --provider openai --model <Codexのモデル名>
 uv run --locked simple-honyaku paper.pdf --jobs 1
 uv run --locked simple-honyaku paper.pdf --pages 3-7
 uv run --locked simple-honyaku paper.pdf --pages 3
@@ -30,7 +33,7 @@ uv run --locked simple-honyaku --url 'https://arxiv.org/pdf/2406.17185v1' --page
 
 Doclingのレイアウト解析はローカルのCPUで実行し、初回にモデルをダウンロードします。対象は文字を選択できるPDFです。図表（内部のラベルとキャプションを含む）、論文冒頭の著者情報、参考文献欄を省きます。独立した数式はPDFから切り出してHTMLに埋め込み、本文と同じ順序で表示します。OCRは無効にしています。
 
-翻訳には、PDFから抽出した本文をClaude Code経由でAnthropicに送ります。CLIは環境変数から渡されたAPIキーを除外し、Claude Codeのログインを利用します。利用枠については[Anthropicの案内](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)を参照してください。
+翻訳には、PDFから抽出した本文を、Claude Code経由でAnthropicに、または`--provider openai`（`--provider codex`でも可）の場合はCodex CLI経由でOpenAIに送ります。CLIは環境変数から渡されたAPIキーを除外し、各CLIのサブスクリプションログインを利用します。OpenAIの場合はChatGPTアカウントでのログインが必要で、APIキーでのログインでは実行できません。`--model`を省略すると、Claudeでは`sonnet`、OpenAIではCodexの既定モデルを使います。Claudeの利用枠については[Anthropicの案内](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)を参照してください。
 
 1回の翻訳は原文8,000文字かつ40項目までで、既定では最大4件を並行して処理します。同時実行数は `--jobs` で指定できます。
 

@@ -71,6 +71,21 @@ SCHEMA = {
     "required": ["translations"],
     "additionalProperties": False,
 }
+# APIキー課金ではなく、各CLIのサブスクリプションログインを使わせるため除外する。
+CLAUDE_ENV_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_SIMPLE",
+)
+OPENAI_ENV_KEYS = (
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "CODEX_ACCESS_TOKEN",
+)
 
 
 @dataclass(frozen=True)
@@ -386,19 +401,57 @@ def batches(passages: list[Passage]) -> Iterator[list[str]]:
         yield batch
 
 
-def translate_batch(texts: list[str], model: str) -> list[str]:
-    payload = [{"id": index, "text": text} for index, text in enumerate(texts)]
+def clean_env(keys: tuple[str, ...]) -> dict[str, str]:
     env = os.environ.copy()
-    for key in (
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "CLAUDE_CODE_SIMPLE",
-    ):
+    for key in keys:
         env.pop(key, None)
+    return env
+
+
+def resolve_provider(provider: str, model: str | None) -> tuple[str, str | None]:
+    if provider == "codex":
+        provider = "openai"
+    if provider == "claude" and model is None:
+        model = "sonnet"
+    return provider, model
+
+
+def cache_key(provider: str, model: str | None, texts: list[str]) -> str:
+    if provider == "claude":
+        # 既存のキャッシュをそのまま使えるよう、従来のキー生成を維持する。
+        parts = [model, PROMPT, SCHEMA, texts]
+    else:
+        parts = [provider, model or "default", PROMPT, SCHEMA, texts]
+    return sha256(json.dumps(parts).encode()).hexdigest()
+
+
+def parse_translations(structured: object, texts: list[str], label: str) -> list[str]:
+    rows = structured.get("translations", []) if isinstance(structured, dict) else []
+    translations: dict[int, str] = {}
+    valid = isinstance(rows, list) and len(rows) == len(texts)
+    if valid:
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("id"), int)
+                or isinstance(row.get("id"), bool)
+                or not isinstance(row.get("text"), str)
+                or row["id"] in translations
+            ):
+                valid = False
+                break
+            translations[row["id"]] = row["text"].strip()
+    if (
+        not valid
+        or translations.keys() != set(range(len(texts)))
+        or not all(translations.values())
+    ):
+        raise RuntimeError(f"{label}の応答に抜け、重複、または空の訳文がありました。")
+    return [translations[index] for index in range(len(texts))]
+
+
+def translate_batch_claude(texts: list[str], model: str) -> list[str]:
+    payload = [{"id": index, "text": text} for index, text in enumerate(texts)]
     command = [
         "claude",
         "-p",
@@ -421,7 +474,7 @@ def translate_batch(texts: list[str], model: str) -> list[str]:
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             encoding="utf-8",
-            env=env,
+            env=clean_env(CLAUDE_ENV_KEYS),
             timeout=300,
         )
     except FileNotFoundError as exc:
@@ -453,26 +506,112 @@ def translate_batch(texts: list[str], model: str) -> list[str]:
             f"Claude Codeで翻訳できませんでした。{reason}\n"
             "ログインに関するエラーの場合は claude auth login を実行してください。"
         )
-    structured = envelope.get("structured_output") or {}
-    rows = structured.get("translations", [])
-    translations = {row["id"]: row["text"].strip() for row in rows}
-    if (
-        len(rows) != len(texts)
-        or translations.keys() != set(range(len(texts)))
-        or not all(translations.values())
-    ):
-        raise RuntimeError(
-            "Claude Codeの応答に抜け、重複、または空の訳文がありました。"
+    return parse_translations(envelope.get("structured_output"), texts, "Claude Code")
+
+
+def check_openai_login() -> None:
+    try:
+        result = subprocess.run(
+            ["codex", "login", "status"],
+            capture_output=True,
+            encoding="utf-8",
+            env=clean_env(OPENAI_ENV_KEYS),
+            timeout=30,
         )
-    return [translations[index] for index in range(len(texts))]
+    except FileNotFoundError as exc:
+        raise RuntimeError(
+            "Codexが見つかりません。codexをインストールしてください。"
+        ) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError("Codexのログイン状態を確認できませんでした。") from exc
+    if "ChatGPT" not in f"{result.stdout}\n{result.stderr}":
+        raise RuntimeError(
+            "CodexにChatGPTアカウントでログインしていません。"
+            "codex login を実行してChatGPTアカウントでログインしてください。"
+            "APIキーでログインしている場合は、先に codex logout を実行してください。"
+        )
+
+
+def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
+    payload = [{"id": index, "text": text} for index, text in enumerate(texts)]
+    # 呼び出し元のプロジェクト設定やAGENTS.mdに影響されないよう、空の
+    # 一時ディレクトリで実行する。翻訳対象は信頼できないPDF由来のテキスト。
+    with TemporaryDirectory(prefix="simple-honyaku-codex-") as directory:
+        schema_file = Path(directory) / "schema.json"
+        output_file = Path(directory) / "last-message.json"
+        schema_file.write_text(json.dumps(SCHEMA), encoding="utf-8")
+        command = [
+            "codex",
+            "exec",
+            "--ephemeral",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "read-only",
+            "--ignore-user-config",
+            "--ignore-rules",
+            "--color",
+            "never",
+            "--output-schema",
+            str(schema_file),
+            "--output-last-message",
+            str(output_file),
+        ]
+        if model is not None:
+            command += ["--model", model]
+        command.append(PROMPT)
+        try:
+            result = subprocess.run(
+                command,
+                input=json.dumps(payload, ensure_ascii=False),
+                capture_output=True,
+                encoding="utf-8",
+                env=clean_env(OPENAI_ENV_KEYS),
+                cwd=directory,
+                timeout=300,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(
+                "Codexが見つかりません。codexをインストールしてください。"
+            ) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(
+                "Codexの応答を5分待ちました。再実行すると続きから翻訳できます。"
+            ) from exc
+
+        if result.returncode:
+            reason = (
+                result.stderr.strip()
+                or result.stdout.strip()
+                or f"終了コード {result.returncode}"
+            )
+            raise RuntimeError(
+                f"Codexで翻訳できませんでした。{reason}\n"
+                "ログインに関するエラーの場合は、codex login を実行して"
+                "ChatGPTアカウントでログインしてください。"
+            )
+        try:
+            structured = json.loads(output_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise RuntimeError(
+                "Codexの応答をJSONとして読み込めませんでした。"
+            ) from None
+    return parse_translations(structured, texts, "Codex")
+
+
+def translate_batch(texts: list[str], provider: str, model: str | None) -> list[str]:
+    if provider == "openai":
+        return translate_batch_openai(texts, model)
+    return translate_batch_claude(texts, model or "sonnet")
 
 
 def translate(
     passages: list[Passage],
-    model: str,
+    provider: str,
+    model: str | None,
     cache: Path,
     jobs: int = DEFAULT_JOBS,
 ) -> list[str]:
+    provider, model = resolve_provider(provider, model)
     groups = list(batches(passages))
     translated: dict[int, list[str]] = {}
     pending = []
@@ -481,9 +620,7 @@ def translate(
             "CREATE TABLE IF NOT EXISTS translations (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
         )
         for index, texts in enumerate(groups):
-            key = sha256(
-                json.dumps([model, PROMPT, SCHEMA, texts]).encode()
-            ).hexdigest()
+            key = cache_key(provider, model, texts)
             row = db.execute(
                 "SELECT value FROM translations WHERE key = ?", (key,)
             ).fetchone()
@@ -492,6 +629,8 @@ def translate(
             else:
                 translated[index] = json.loads(row[0])
 
+        if pending and provider == "openai":
+            check_openai_login()
         workers = min(jobs, len(pending)) or 1
         if pending:
             print(
@@ -503,7 +642,7 @@ def translate(
         failure: RuntimeError | None = None
         with ThreadPoolExecutor(max_workers=workers) as pool:
             running = {
-                pool.submit(translate_batch, texts, model): (index, key)
+                pool.submit(translate_batch, texts, provider, model): (index, key)
                 for index, key, texts in islice(tasks, workers)
             }
             while running:
@@ -534,10 +673,9 @@ def translate(
                 # Keep completed work after a failure without starting any more requests.
                 if failure is None:
                     for index, key, texts in islice(tasks, len(finished)):
-                        running[pool.submit(translate_batch, texts, model)] = (
-                            index,
-                            key,
-                        )
+                        running[
+                            pool.submit(translate_batch, texts, provider, model)
+                        ] = (index, key)
 
         if failure is not None:
             raise failure
@@ -629,7 +767,15 @@ def main() -> int:
         help="PDFの先頭を1とするページ範囲（例 3 または 3-7）",
     )
     parser.add_argument(
-        "--model", default="sonnet", help="Claude Codeのモデル（既定は sonnet）"
+        "--provider",
+        choices=("claude", "openai", "codex"),
+        default="claude",
+        help="翻訳に使うサービス（既定は claude。codex は openai の別名）",
+    )
+    parser.add_argument(
+        "--model",
+        help="モデル名（claude の既定は sonnet、"
+        "openai では省略すると Codex の既定モデル）",
     )
     parser.add_argument(
         "-j",
@@ -670,7 +816,7 @@ def main() -> int:
             print(f"PDFを解析中 {name}", file=sys.stderr, flush=True)
             passages = extract(pdf, args.pages)
         cache = output.with_name(f"{output.name}.cache.sqlite3")
-        translations = translate(passages, args.model, cache, args.jobs)
+        translations = translate(passages, args.provider, args.model, cache, args.jobs)
         write_html(output, render(name, passages, translations))
     except (RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"エラー {exc}", file=sys.stderr)
