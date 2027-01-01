@@ -86,8 +86,8 @@ OPENAI_ENV_KEYS = (
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
 )
-# 翻訳はトークン数が多いため、最上位モデルではなく中堅モデルを既定にする。
-DEFAULT_MODELS = {"claude": "sonnet", "openai": "gpt-6.2-sol"}
+# 翻訳はトークン数が多いため、Sonnet相当のTerraを既定にする。
+DEFAULT_MODELS = {"claude": "sonnet", "openai": "gpt-6.1-terra"}
 
 
 @dataclass(frozen=True)
@@ -817,7 +817,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        help="モデル名（既定は claude が sonnet、openai が gpt-6.2-sol）",
+        help="モデル名（既定は claude が sonnet、openai が gpt-6.1-terra）",
     )
     parser.add_argument(
         "-j",
