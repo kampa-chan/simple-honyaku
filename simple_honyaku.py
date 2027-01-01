@@ -421,7 +421,13 @@ def cache_key(provider: str, model: str | None, texts: list[str]) -> str:
         # 既存のキャッシュをそのまま使えるよう、従来のキー生成を維持する。
         parts = [model, PROMPT, SCHEMA, texts]
     else:
-        parts = [provider, model or "default", PROMPT, SCHEMA, texts]
+        parts = [
+            provider,
+            model if model is not None else "<default>",
+            PROMPT,
+            SCHEMA,
+            texts,
+        ]
     return sha256(json.dumps(parts).encode()).hexdigest()
 
 
@@ -524,7 +530,11 @@ def check_openai_login() -> None:
         ) from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError("Codexのログイン状態を確認できませんでした。") from exc
-    if "ChatGPT" not in f"{result.stdout}\n{result.stderr}":
+    if result.returncode != 0 or not any(
+        line.strip() == "Logged in using ChatGPT"
+        for stream in (result.stdout, result.stderr)
+        for line in stream.splitlines()
+    ):
         raise RuntimeError(
             "CodexにChatGPTアカウントでログインしていません。"
             "codex login を実行してChatGPTアカウントでログインしてください。"
@@ -549,6 +559,14 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
             "read-only",
             "--ignore-user-config",
             "--ignore-rules",
+            "-c",
+            'forced_login_method="chatgpt"',
+            "-c",
+            "project_doc_max_bytes=0",
+            "-c",
+            'web_search="disabled"',
+            "-c",
+            'approval_policy="never"',
             "--color",
             "never",
             "--output-schema",
@@ -556,6 +574,17 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
             "--output-last-message",
             str(output_file),
         ]
+        for feature in (
+            "shell_tool",
+            "apps",
+            "browser_use",
+            "computer_use",
+            "image_generation",
+            "multi_agent",
+            "plugins",
+            "hooks",
+        ):
+            command.extend(["--disable", feature])
         if model is not None:
             command += ["--model", model]
         command.append(PROMPT)
@@ -579,16 +608,17 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
             ) from exc
 
         if result.returncode:
-            reason = (
-                result.stderr.strip()
-                or result.stdout.strip()
-                or f"終了コード {result.returncode}"
-            )
-            raise RuntimeError(
-                f"Codexで翻訳できませんでした。{reason}\n"
-                "ログインに関するエラーの場合は、codex login を実行して"
-                "ChatGPTアカウントでログインしてください。"
-            )
+            reason = result.stderr.strip() or result.stdout.strip()
+            message = f"Codexで翻訳できませんでした（終了コード {result.returncode}）。"
+            if reason:
+                prefix = "（前略）" if len(reason) > 1000 else ""
+                message += f"\n{prefix}{reason[-1000:]}"
+            if re.search(r"login|auth|401|403", reason, re.IGNORECASE):
+                message += (
+                    "\nログインに関するエラーの場合は、codex login を実行して"
+                    "ChatGPTアカウントでログインしてください。"
+                )
+            raise RuntimeError(message)
         try:
             structured = json.loads(output_file.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -598,7 +628,10 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
     return parse_translations(structured, texts, "Codex")
 
 
-def translate_batch(texts: list[str], provider: str, model: str | None) -> list[str]:
+def translate_batch(
+    texts: list[str], model: str | None = None, *, provider: str = "claude"
+) -> list[str]:
+    provider, model = resolve_provider(provider, model)
     if provider == "openai":
         return translate_batch_openai(texts, model)
     return translate_batch_claude(texts, model or "sonnet")
@@ -606,10 +639,11 @@ def translate_batch(texts: list[str], provider: str, model: str | None) -> list[
 
 def translate(
     passages: list[Passage],
-    provider: str,
     model: str | None,
     cache: Path,
     jobs: int = DEFAULT_JOBS,
+    *,
+    provider: str = "claude",
 ) -> list[str]:
     provider, model = resolve_provider(provider, model)
     groups = list(batches(passages))
@@ -642,7 +676,7 @@ def translate(
         failure: RuntimeError | None = None
         with ThreadPoolExecutor(max_workers=workers) as pool:
             running = {
-                pool.submit(translate_batch, texts, provider, model): (index, key)
+                pool.submit(translate_batch, texts, model, provider=provider): (index, key)
                 for index, key, texts in islice(tasks, workers)
             }
             while running:
@@ -674,7 +708,7 @@ def translate(
                 if failure is None:
                     for index, key, texts in islice(tasks, len(finished)):
                         running[
-                            pool.submit(translate_batch, texts, provider, model)
+                            pool.submit(translate_batch, texts, model, provider=provider)
                         ] = (index, key)
 
         if failure is not None:
@@ -816,7 +850,9 @@ def main() -> int:
             print(f"PDFを解析中 {name}", file=sys.stderr, flush=True)
             passages = extract(pdf, args.pages)
         cache = output.with_name(f"{output.name}.cache.sqlite3")
-        translations = translate(passages, args.provider, args.model, cache, args.jobs)
+        translations = translate(
+            passages, args.model, cache, args.jobs, provider=args.provider
+        )
         write_html(output, render(name, passages, translations))
     except (RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"エラー {exc}", file=sys.stderr)

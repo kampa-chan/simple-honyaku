@@ -12,6 +12,8 @@ claude auth login   # Claudeを使う場合
 codex login         # OpenAI（ChatGPT）を使う場合
 ```
 
+OpenAIを使うには、`--output-schema` や `--ignore-user-config` などに対応した最近のMuse（Codex CLI）が必要です。動作確認済みのバージョンは `0.164.0-alpha.9` と `0.180.0` です。
+
 ## 使い方
 
 ```sh
@@ -35,6 +37,10 @@ Doclingのレイアウト解析はローカルのCPUで実行し、初回にモ�
 
 翻訳には、PDFから抽出した本文を、Claude Code経由でAnthropicに、または`--provider openai`（`--provider codex`でも可）の場合はCodex CLI経由でOpenAIに送ります。CLIは環境変数から渡されたAPIキーを除外し、各CLIのサブスクリプションログインを利用します。OpenAIの場合はChatGPTアカウントでのログインが必要で、APIキーでのログインでは実行できません。`--model`を省略すると、Claudeでは`sonnet`、OpenAIではCodexの既定モデルを使います。Claudeの利用枠については[Anthropicの案内](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)を参照してください。
 
+Codexでの翻訳時はプロジェクトの指示を無効にします。ただし、ユーザー共通の指示（`$CODEX_HOME/AGENTS.md`）は翻訳に影響する場合があります。
+
 1回の翻訳は原文8,000文字かつ40項目までで、既定では最大4件を並行して処理します。同時実行数は `--jobs` で指定できます。
 
 訳文は出力先の横にある `paper.ja.html.cache.sqlite3` にバッチごとに保存します。途中で止まった場合は、同じコマンドを実行すると翻訳済みのバッチを再利用します。最初から翻訳し直すときはこのキャッシュを削除してください。
+
+OpenAIで `--model` を省略すると、Codexの既定モデルが変わっても以前の訳文を再利用します。再現性を重視する場合は `--model` でモデルを固定してください。既定モデルの変更後に全体を訳し直す場合は、キャッシュを削除してください。
