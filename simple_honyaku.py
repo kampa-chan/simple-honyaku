@@ -86,6 +86,8 @@ OPENAI_ENV_KEYS = (
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
 )
+# 翻訳はトークン数が多いため、最上位モデルではなく中堅モデルを既定にする。
+DEFAULT_MODELS = {"claude": "sonnet", "openai": "gpt-6.2-sol"}
 
 
 @dataclass(frozen=True)
@@ -411,8 +413,8 @@ def clean_env(keys: tuple[str, ...]) -> dict[str, str]:
 def resolve_provider(provider: str, model: str | None) -> tuple[str, str | None]:
     if provider == "codex":
         provider = "openai"
-    if provider == "claude" and model is None:
-        model = "sonnet"
+    if model is None:
+        model = DEFAULT_MODELS.get(provider)
     return provider, model
 
 
@@ -423,7 +425,7 @@ def cache_key(provider: str, model: str | None, texts: list[str]) -> str:
     else:
         parts = [
             provider,
-            model if model is not None else "<default>",
+            model,
             PROMPT,
             SCHEMA,
             texts,
@@ -609,10 +611,17 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
 
         if result.returncode:
             reason = result.stderr.strip() or result.stdout.strip()
+            # Codexはプロンプトや入力をstderrへ再掲するため、ERROR行だけを拾う。
+            errors = [
+                line.strip()
+                for line in reason.splitlines()
+                if line.strip().startswith(("ERROR", "error"))
+            ]
+            detail = errors[-1] if errors else reason
             message = f"Codexで翻訳できませんでした（終了コード {result.returncode}）。"
-            if reason:
-                prefix = "（前略）" if len(reason) > 1000 else ""
-                message += f"\n{prefix}{reason[-1000:]}"
+            if detail:
+                prefix = "（前略）" if len(detail) > 1000 else ""
+                message += f"\n{prefix}{detail[-1000:]}"
             if re.search(r"login|auth|401|403", reason, re.IGNORECASE):
                 message += (
                     "\nログインに関するエラーの場合は、codex login を実行して"
@@ -634,7 +643,7 @@ def translate_batch(
     provider, model = resolve_provider(provider, model)
     if provider == "openai":
         return translate_batch_openai(texts, model)
-    return translate_batch_claude(texts, model or "sonnet")
+    return translate_batch_claude(texts, model or DEFAULT_MODELS["claude"])
 
 
 def translate(
@@ -808,8 +817,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        help="モデル名（claude の既定は sonnet、"
-        "openai では省略すると Codex の既定モデル）",
+        help="モデル名（既定は claude が sonnet、openai が gpt-6.2-sol）",
     )
     parser.add_argument(
         "-j",

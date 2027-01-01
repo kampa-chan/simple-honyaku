@@ -20,7 +20,12 @@ class ResolveProviderTest(unittest.TestCase):
         self.assertEqual(sh.resolve_provider("claude", "opus"), ("claude", "opus"))
 
     def test_codex_is_alias_for_openai(self):
-        self.assertEqual(sh.resolve_provider("codex", None), ("openai", None))
+        self.assertEqual(
+            sh.resolve_provider("codex", None), ("openai", "gpt-6.2-sol")
+        )
+        self.assertEqual(
+            sh.resolve_provider("openai", None), ("openai", "gpt-6.2-sol")
+        )
         self.assertEqual(sh.resolve_provider("openai", "some-model"), ("openai", "some-model"))
 
 
@@ -164,7 +169,7 @@ class OpenAIBatchTest(unittest.TestCase):
             "image_generation", "multi_agent", "plugins", "hooks",
         ):
             self.assertIn(("--disable", feature), pairs)
-        self.assertNotIn("--model", command)
+        self.assertEqual(command[command.index("--model") + 1], "gpt-6.2-sol")
         self.assertEqual(command[-1], sh.PROMPT)
         self.assertEqual(
             json.loads(run.call_args.kwargs["input"]),
@@ -195,6 +200,16 @@ class OpenAIBatchTest(unittest.TestCase):
                 self.assertIn("終了コード 7", message)
                 self.assertEqual(message.splitlines()[1], "（前略）" + "x" * 1000)
                 self.assertEqual("codex login" in message, prefix != "boom")
+
+    def test_error_line_excludes_echoed_input(self):
+        stderr = "user\nsecret passage\nERROR: model_not_found\n"
+        with mock.patch.object(
+            sh.subprocess, "run", return_value=completed(stderr=stderr, returncode=1)
+        ):
+            with self.assertRaises(RuntimeError) as error:
+                sh.translate_batch(["Hello"], provider="openai")
+        self.assertIn("ERROR: model_not_found", str(error.exception))
+        self.assertNotIn("secret passage", str(error.exception))
 
     def test_error_falls_back_to_stdout(self):
         with mock.patch.object(
@@ -269,7 +284,9 @@ class TranslateTest(unittest.TestCase):
                 batch.assert_not_called()
 
     def test_failure_stops_submission_and_preserves_success(self, batch, login):
-        calls = [mock.call([text], None, provider="openai") for text in "abc"]
+        calls = [
+            mock.call([text], "gpt-6.2-sol", provider="openai") for text in "abc"
+        ]
         batch.side_effect = [["甲"], RuntimeError("失敗")]
         with self.assertRaisesRegex(RuntimeError, "2/3"):
             self.translate()
