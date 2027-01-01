@@ -86,8 +86,8 @@ OPENAI_ENV_KEYS = (
     "CODEX_API_KEY",
     "CODEX_ACCESS_TOKEN",
 )
-# 翻訳はトークン数が多いため、Sonnet相当のTerraを既定にする。
-DEFAULT_MODELS = {"claude": "sonnet", "openai": "gpt-6.1-terra"}
+# 翻訳はトークン数が多いため、価格・性能がSonnetに近いSolを既定にする。
+DEFAULT_MODELS = {"claude": "sonnet", "openai": "gpt-6.2-sol"}
 
 
 @dataclass(frozen=True)
@@ -426,6 +426,7 @@ def cache_key(provider: str, model: str | None, texts: list[str]) -> str:
         parts = [
             provider,
             model,
+            "low",
             PROMPT,
             SCHEMA,
             texts,
@@ -563,6 +564,9 @@ def translate_batch_openai(texts: list[str], model: str | None) -> list[str]:
             "--ignore-rules",
             "-c",
             'forced_login_method="chatgpt"',
+            "-c",
+            # 翻訳は単純な作業なので、思考トークンを抑える。
+            'model_reasoning_effort="low"',
             "-c",
             "project_doc_max_bytes=0",
             "-c",
@@ -817,7 +821,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--model",
-        help="モデル名（既定は claude が sonnet、openai が gpt-6.1-terra）",
+        help="モデル名（既定は claude が sonnet、openai が gpt-6.2-sol）",
     )
     parser.add_argument(
         "-j",

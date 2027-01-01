@@ -21,10 +21,10 @@ class ResolveProviderTest(unittest.TestCase):
 
     def test_codex_is_alias_for_openai(self):
         self.assertEqual(
-            sh.resolve_provider("codex", None), ("openai", "gpt-6.1-terra")
+            sh.resolve_provider("codex", None), ("openai", "gpt-6.2-sol")
         )
         self.assertEqual(
-            sh.resolve_provider("openai", None), ("openai", "gpt-6.1-terra")
+            sh.resolve_provider("openai", None), ("openai", "gpt-6.2-sol")
         )
         self.assertEqual(sh.resolve_provider("openai", "some-model"), ("openai", "some-model"))
 
@@ -159,6 +159,7 @@ class OpenAIBatchTest(unittest.TestCase):
         pairs = list(zip(command, command[1:]))
         for setting in (
             'forced_login_method="chatgpt"',
+            'model_reasoning_effort="low"',
             "project_doc_max_bytes=0",
             'web_search="disabled"',
             'approval_policy="never"',
@@ -169,7 +170,7 @@ class OpenAIBatchTest(unittest.TestCase):
             "image_generation", "multi_agent", "plugins", "hooks",
         ):
             self.assertIn(("--disable", feature), pairs)
-        self.assertEqual(command[command.index("--model") + 1], "gpt-6.1-terra")
+        self.assertEqual(command[command.index("--model") + 1], "gpt-6.2-sol")
         self.assertEqual(command[-1], sh.PROMPT)
         self.assertEqual(
             json.loads(run.call_args.kwargs["input"]),
@@ -285,7 +286,7 @@ class TranslateTest(unittest.TestCase):
 
     def test_failure_stops_submission_and_preserves_success(self, batch, login):
         calls = [
-            mock.call([text], "gpt-6.1-terra", provider="openai") for text in "abc"
+            mock.call([text], "gpt-6.2-sol", provider="openai") for text in "abc"
         ]
         batch.side_effect = [["甲"], RuntimeError("失敗")]
         with self.assertRaisesRegex(RuntimeError, "2/3"):
